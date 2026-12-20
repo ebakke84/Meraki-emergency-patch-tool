@@ -1,0 +1,9 @@
+# Plan files and audit logs contain customer orgs, networks and serials
+plans/
+patch-*.json
+*-audit.jsonl
+mx-patch-*.csv
+mx-patch-*.json
+__pycache__/
+*.pyc
+.DS_Store

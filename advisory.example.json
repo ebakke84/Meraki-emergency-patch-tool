@@ -1,0 +1,11 @@
+{
+  "advisory": "cisco-sa-meraki-EKSEMPEL-2026",
+  "release_types": ["stable"],
+  "prefer": "min",
+  "allow_train_change": false,
+  "products": {
+    "appliance": { "models": ["MX*"],        "fixed": ["18.107.13", "18.211.6", "19.1.8"] },
+    "switch":    { "models": ["MS*"],        "fixed": ["15.21.1", "17.1.4"] },
+    "wireless":  { "models": ["MR*", "CW*"], "fixed": ["30.7.1", "31.1.6"] }
+  }
+}
