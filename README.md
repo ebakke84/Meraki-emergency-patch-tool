@@ -35,11 +35,25 @@ The API key is never hard-coded, never written to disk, and never sent back to t
 
 ## Web UI
 
+**📖 Full step-by-step guide with screenshots: [docs/WEB_UI.md](docs/WEB_UI.md)**
+
+The simplest way to start needs no key setup at all:
+
 ```bash
-./meraki_patch_web.py --keychain meraki-api
-# or cross-platform:
-./meraki_patch_web.py --key-cmd "op read op://MSP/Meraki/api-key"
+./meraki_patch_web.py
 # → Open: http://127.0.0.1:8765/?token=…
+```
+
+Open the link printed in the terminal, click **Set API Key**, paste your Meraki API key and click
+**Verify**. The key stays in server memory only until you click **Forget key** or stop the server.
+
+![Review and approve targets](docs/images/06-review-approve.png)
+
+Optionally load the key at startup instead:
+
+```bash
+./meraki_patch_web.py --keychain meraki-api                          # macOS Keychain
+./meraki_patch_web.py --key-cmd "op read op://MSP/Meraki/api-key"    # 1Password / Bitwarden / pass
 ```
 
 1. **Advisory & Scan Scope** — select product families, enter Cisco advisory fixed releases (or single target), or click **Fetch Versions from Meraki** to populate the latest stable release per train. Optionally filter by organization regex or Meraki network tags. Click **Scan Organizations** (read-only).
