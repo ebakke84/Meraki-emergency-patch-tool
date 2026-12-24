@@ -325,7 +325,7 @@ class EndToEndTests(unittest.TestCase):
             # Authenticated HTML page renders in English
             st, html = req("GET", "/")
             self.assertEqual(st, 200)
-            self.assertIn("Meraki Emergency Patch Tool", html)
+            self.assertIn("Meraki MSP Toolkit", html)
             self.assertIn("Safely audit and patch Meraki firmware", html)
 
             # Fetch versions job

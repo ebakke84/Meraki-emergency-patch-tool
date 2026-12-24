@@ -25,7 +25,7 @@ import urllib.request
 DEFAULT_BASE_URL = "https://api.meraki.com/api/v1"
 API_KEY_ENV = "MERAKI_DASHBOARD_API_KEY"
 API_KEY_CMD_ENV = "MERAKI_API_KEY_CMD"
-USER_AGENT = "MerakiPatch/3.0 MSP"
+USER_AGENT = "MerakiMspToolkit/4.0 MSP"
 TRUSTED_MERAKI_SUFFIXES = (
     ".meraki.com",
     ".meraki.ca",

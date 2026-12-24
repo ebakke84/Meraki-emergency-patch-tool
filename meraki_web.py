@@ -41,6 +41,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import meraki_common as mc  # noqa: E402
+import meraki_lifecycle as ml  # noqa: E402
 import meraki_patch as mp  # noqa: E402
 
 PLAN_RE = re.compile(r"[A-Za-z0-9][\w.-]*\.json")
@@ -58,6 +59,7 @@ class S:  # server state (process memory only)
     jobs: dict = {}
     lock = threading.Lock()
     plan_locks: dict[str, threading.Lock] = {}
+    reports: dict = {}  # lifecycle reports, id -> list[ml.OrgReport]; never written to disk
 
 
 def _plan_lock(name: str) -> threading.Lock:
@@ -246,6 +248,50 @@ def job_scan(log, set_progress, cancel_event: threading.Event, body: dict) -> di
     mp.save_plan(os.path.join(S.plans_dir, name), doc, keep)
     log(f"Done: {len(keep)} org(s) with findings out of {len(orgs)} · {a.calls} API calls · saved {name}")
     return plan_payload(name, doc, keep)
+
+
+def _days(body: dict, key: str, default: int) -> int:
+    try:
+        n = int(body.get(key) or default)
+    except (TypeError, ValueError):
+        raise HttpError(400, "Enter the horizon as a whole number of days")
+    if not 1 <= n <= 3650:
+        raise HttpError(400, "The horizon must be between 1 and 3650 days")
+    return n
+
+
+def job_lifecycle(log, set_progress, cancel_event: threading.Event, body: dict) -> dict:
+    """License, end-of-support and spare-inventory report. Read-only."""
+    scope, a = _scope(body), api()
+    lic_days, eos_days = _days(body, "license_days", 180), _days(body, "eos_days", 730)
+    orgs = mc.select_orgs(a, scope)
+    set_progress(0, len(orgs))
+    log(f"Reading licenses and inventory for {len(orgs)} organization(s), read-only")
+    reps = []
+
+    def one(o):
+        return None if cancel_event.is_set() else ml.scan_org(a, o, lic_days, eos_days)
+
+    with ThreadPoolExecutor(max_workers=S.workers) as ex:
+        futs = {ex.submit(one, o): o for o in orgs}
+        for i, f in enumerate(as_completed(futs), 1):
+            r = f.result()
+            if r is None:
+                continue
+            reps.append(r)
+            set_progress(i, len(orgs))
+            log(f"[{i}/{len(orgs)}] {r.name}: {ml.one_line(r)}")
+    if cancel_event.is_set():
+        log("Cancelled by user.")
+        return {"cancelled": True}
+    reps.sort(key=lambda r: r.name.lower())
+    rid = uuid.uuid4().hex[:12]
+    with S.lock:
+        S.reports[rid] = reps
+        for old in list(S.reports)[:-5]:
+            S.reports.pop(old)
+    log(f"Done: {len(reps)} organization(s) · {a.calls} API calls")
+    return {"id": rid, "html": ml.html_fragment(reps, bool(body.get("include_ok")))}
 
 
 def job_versions(log, set_progress, cancel_event: threading.Event, body: dict) -> dict:
@@ -700,7 +746,7 @@ def read_audit(name: str) -> list[dict]:
 # HTTP Handler
 # ═══════════════════════════════════════════════════════════════════════════
 class Handler(BaseHTTPRequestHandler):
-    server_version = "MerakiPatchWeb"
+    server_version = "MerakiMspToolkit"
 
     def log_message(self, fmt, *args):  # quiet; never logs request bodies
         pass
@@ -779,7 +825,8 @@ class Handler(BaseHTTPRequestHandler):
                     b"<p>Open the one-time URL with the token printed in your terminal.</p></div>",
                     ctype="text/html",
                 )
-            return self.reply(200, body=PAGE.encode("utf-8"), ctype="text/html")
+            page = PAGE.replace("/*LEVEL_CSS*/", ml.LEVEL_CSS)
+            return self.reply(200, body=page.encode("utf-8"), ctype="text/html")
         if not self.authed():
             return self.reply(401, {"error": "Not authenticated"})
         try:
@@ -812,6 +859,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(
                     200,
                     {**public, "log": job["log"][since:], "log_total": len(job["log"])},
+                )
+            if m := re.fullmatch(r"/api/lifecycle/(\w+)/(findings\.csv|devices\.csv|report\.html)", u.path):
+                reps = S.reports.get(m[1])
+                if reps is None:
+                    raise HttpError(404, "This report is gone from memory. Run it again.")
+                text = {"findings.csv": ml.findings_csv, "devices.csv": ml.devices_csv,
+                        "report.html": ml.html_page}[m[2]](reps)
+                return self.reply(
+                    200,
+                    body=text.encode("utf-8"),
+                    ctype="text/html" if m[2].endswith("html") else "text/csv",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="meraki-lifecycle-{datetime.now():%Y%m%d}-{m[2]}"'},
                 )
             if m := re.fullmatch(r"/api/plans/([\w.-]+)/export", u.path):
                 name = m[1]
@@ -881,6 +941,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(405, "Method not allowed")
             if p == "/api/versions":
                 return self.reply(202, {"job": start_job("versions", job_versions, self.body())})
+            if p == "/api/lifecycle":
+                return self.reply(202, {"job": start_job("lifecycle", job_lifecycle, self.body())})
             if p == "/api/scan":
                 return self.reply(202, {"job": start_job("scan", job_scan, self.body())})
             if m := re.fullmatch(r"/api/plans/([\w.-]+)/approve", p):
@@ -944,8 +1006,8 @@ PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Meraki Emergency Patch Tool</title>
-<meta name="description" content="Emergency firmware vulnerability scanner, approval workflow, and wave scheduler for Cisco Meraki MSP accounts.">
+<title>Meraki MSP Toolkit</title>
+<meta name="description" content="Firmware patching, license and lifecycle tools for Cisco Meraki MSP accounts.">
 <style>
 :root {
   --bg: #f3f5f8;
@@ -1548,6 +1610,7 @@ pre.log {
   box-shadow: var(--shadow-lg);
 }
 .hidden { display: none !important; }
+/*LEVEL_CSS*/
 </style>
 </head>
 <body>
@@ -1561,9 +1624,13 @@ pre.log {
       </svg>
     </div>
     <div>
-      <h1>Meraki Emergency Patch Tool</h1>
+      <h1>Meraki MSP Toolkit</h1>
       <div class="host-tag" id="baseurl">api.meraki.com</div>
     </div>
+  </div>
+  <div class="tabs" role="tablist" aria-label="Tool">
+    <button class="tab active" id="viewPatchBtn" role="tab">Firmware patching</button>
+    <button class="tab" id="viewLifeBtn" role="tab">Licenses &amp; lifecycle</button>
   </div>
   <span class="sp"></span>
   <div class="hdr-actions">
@@ -1613,7 +1680,43 @@ pre.log {
 <!-- Global Tooltip -->
 <div id="tooltip-box" role="tooltip"></div>
 
-<main>
+<!-- Licenses & lifecycle view -->
+<main id="viewLife" class="hidden">
+  <section class="card">
+    <div class="card-hdr"><h2>Licenses &amp; lifecycle</h2></div>
+    <p class="help">Licenses about to expire, hardware near end of support, and spare devices, across every organization. Read-only: nothing is changed in Dashboard.</p>
+    <div class="grid g4">
+      <label class="field"><span class="field-lbl">Include orgs (regex)</span><input id="lifeInc" placeholder="All organizations"></label>
+      <label class="field"><span class="field-lbl">Exclude orgs (regex)</span><input id="lifeExc"></label>
+      <label class="field"><span class="field-lbl">License horizon (days)</span><input type="number" id="lifeLic" min="1" max="3650" value="180"></label>
+      <label class="field"><span class="field-lbl">End-of-support horizon (days)</span><input type="number" id="lifeEos" min="1" max="3650" value="730"></label>
+    </div>
+    <div class="flex" style="margin-top:14px">
+      <label class="check"><input type="checkbox" id="lifeOk">Also list what is beyond the horizon</label>
+      <span class="sp"></span>
+      <button class="primary" id="lifeRun">Run report</button>
+    </div>
+    <div id="lifeErr" class="err"></div>
+    <div id="lifeProg" class="prog-wrap hidden">
+      <div class="flex"><strong id="lifeProgText" style="font-size:12.5px"></strong><span class="sp"></span>
+        <button class="sm" id="lifeCancel">Cancel</button></div>
+      <div class="prog-bar"><div class="prog-fill" id="lifeProgFill"></div></div>
+      <pre class="log" id="lifeLog"></pre>
+    </div>
+  </section>
+  <section class="card hidden" id="lifeCard">
+    <div class="flex" style="margin-bottom:14px">
+      <input id="lifeFilter" placeholder="Filter by customer, model or serial" aria-label="Filter report" style="width:270px">
+      <span class="sp"></span>
+      <button class="sm life-exp" data-f="findings.csv">Findings CSV</button>
+      <button class="sm life-exp" data-f="devices.csv">All devices CSV</button>
+      <button class="sm life-exp" data-f="report.html">HTML report</button>
+    </div>
+    <div id="lifeOut"></div>
+  </section>
+</main>
+
+<main id="viewPatch">
   <!-- Overview Banner -->
   <section class="intro-card" id="introCard">
     <div class="intro-top">
@@ -2700,6 +2803,59 @@ async function loadAudit() {
 }
 $("#refreshAuditBtn").onclick = loadAudit;
 
+/* ---------- Licenses & lifecycle ---------- */
+let LIFE_ID = null, LIFE_JOB = null;
+function showView(life) {
+  $("#viewLife").classList.toggle("hidden", !life);
+  $("#viewPatch").classList.toggle("hidden", life);
+  $("#viewLifeBtn").classList.toggle("active", life);
+  $("#viewPatchBtn").classList.toggle("active", !life);
+  $("#guideToggle").classList.toggle("hidden", life);
+  $("#plansBtn").classList.toggle("hidden", life);
+  history.replaceState(null, "", life ? "#lifecycle" : location.pathname);
+}
+$("#viewLifeBtn").onclick = () => showView(true);
+$("#viewPatchBtn").onclick = () => showView(false);
+if (location.hash === "#lifecycle") showView(true);
+
+$("#lifeRun").onclick = () => busy($("#lifeRun"), async () => {
+  $("#lifeErr").textContent = "";
+  $("#lifeCancel").classList.remove("hidden");
+  const start = call("/api/lifecycle", "POST", {
+    org_include: $("#lifeInc").value, org_exclude: $("#lifeExc").value,
+    license_days: $("#lifeLic").value, eos_days: $("#lifeEos").value, include_ok: $("#lifeOk").checked});
+  start.then(r => LIFE_JOB = r.job, () => {});
+  try {
+    const r = await runJob(start, {wrap: $("#lifeProg"), text: $("#lifeProgText"), fill: $("#lifeProgFill"), log: $("#lifeLog")});
+    if (!r || r.cancelled) return;
+    LIFE_ID = r.id;
+    $("#lifeOut").innerHTML = r.html;            // escaped on the server
+    $("#lifeCard").classList.remove("hidden");
+    filterLife();
+  } catch (e) { $("#lifeErr").textContent = e.message; }
+  finally { $("#lifeCancel").classList.add("hidden"); }
+}, "Reading…");
+$("#lifeCancel").onclick = async () => {
+  if (LIFE_JOB) { try { await call(`/api/jobs/${LIFE_JOB}/cancel`, "POST", {}); } catch {} }
+};
+function filterLife() {
+  const q = $("#lifeFilter").value.trim().toLowerCase();
+  $$("#lifeOut tbody tr").forEach(tr => tr.classList.toggle("hidden", !!q && !tr.textContent.toLowerCase().includes(q)));
+}
+$("#lifeFilter").oninput = filterLife;
+$$(".life-exp").forEach(b => b.onclick = async () => {
+  $("#lifeErr").textContent = "";
+  try {
+    const r = await fetch(`/api/lifecycle/${LIFE_ID}/${b.dataset.f}`, {credentials: "same-origin"});
+    if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = (r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || b.dataset.f;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) { $("#lifeErr").textContent = e.message; }
+});
+
 /* ---------- Init ---------- */
 (async () => {
   const s = await call("/api/state");
@@ -2769,7 +2925,7 @@ def main() -> int:
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
-    print(f"\n  Meraki Emergency Patch Tool  ·  key: {S.key_source or 'enter in browser'}  ·  plans: {S.plans_dir}")
+    print(f"\n  Meraki MSP Toolkit  ·  key: {S.key_source or 'enter in browser'}  ·  plans: {S.plans_dir}")
     print(f"  Open:  http://{host}:{args.port}/?token={S.token}\n", flush=True)
     try:
         srv.serve_forever()

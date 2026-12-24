@@ -4,6 +4,9 @@ patch-*.json
 *-audit.jsonl
 mx-patch-*.csv
 mx-patch-*.json
+# Lifecycle reports contain customer names, serials and order numbers
+meraki-lifecycle-*
+lifecycle-*
 __pycache__/
 *.pyc
 .DS_Store
