@@ -10,6 +10,7 @@ import copy
 import json
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -33,11 +34,11 @@ def fw(cur: str, avail, nxt=None) -> dict:
 
 
 ORGS = [
-    {"id": "1", "name": "Acme Corp", "api": {"enabled": True}},
+    {"id": "1", "name": "Acme Corp", "api": {"enabled": True}, "licensing": {"model": "co-term"}},
     {"id": "2", "name": "Beta Holdings (no API)", "api": {"enabled": False}},
-    {"id": "3", "name": "Gamma Retail", "api": {"enabled": True}},
-    {"id": "4", "name": "Delta Logistics", "api": {"enabled": True}},
-    {"id": "5", "name": "Epsilon Health (clean)", "api": {"enabled": True}},
+    {"id": "3", "name": "Gamma Retail", "api": {"enabled": True}, "licensing": {"model": "per-device"}},
+    {"id": "4", "name": "Delta Logistics", "api": {"enabled": True}, "licensing": {"model": "subscription"}},
+    {"id": "5", "name": "Epsilon Health (clean)", "api": {"enabled": True}, "licensing": {"model": "co-term"}},
 ]
 
 TEMPLATES = {
@@ -94,6 +95,68 @@ DEVICES = {
 STAGED_NETS = {"N1"}
 
 
+# --- Licenses and lifecycle (meraki_lifecycle.py); dates are relative to today -------------------
+def day(n: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%dT00:00:00Z")
+
+
+def coterm(n: int) -> str:
+    d = datetime.now(timezone.utc) + timedelta(days=n)
+    return f"{d:%b} {d.day}, {d.year} UTC"
+
+
+EOX = {  # model -> (status, end of sale, end of support), in days from today
+    "MS120-8": ("endOfSale", -400, 600),
+    "MX64": ("nearEndOfSupport", -900, 200),
+    "MR33": ("endOfSupport", -2000, -120),
+    "MS225-24": ("endOfSale", -100, 1700),
+}
+SPARES = {
+    "1": [("S1", "MR33", -1500), ("S2", "MR33", -1400), ("S3", "MX67", -90)],
+    "3": [("S4", "MR46", -30)],
+}
+OVERVIEW = {
+    "1": {"status": "OK", "days": 45, "licensedDeviceCounts": {"MX67": 2, "MS120-8": 2, "wireless": 2}},
+    "5": {"status": "OK", "days": 900, "licensedDeviceCounts": {"MX75": 1}},
+}
+
+
+def licenses() -> list:
+    def lic(i, serial, state, start, dur, end, **kw):
+        return {"id": str(i), "licenseType": "MX-ENT", "deviceSerial": serial, "networkId": kw.pop("net", None),
+                "state": state, "activationDate": day(start) if start is not None else None,
+                "durationInDays": dur, "totalDurationInDays": dur,
+                "expirationDate": day(end) if end is not None else None, "headLicenseId": None, **kw}
+    return [
+        lic(1, "G1", "expiring", -345, 365, 20),
+        lic(2, "G1", "recentlyQueued", None, 365, None, headLicenseId="1"),   # G1 is covered for 385 days
+        lic(3, "G2", "expired", -375, 365, -10),                              # G3 has no license at all
+        lic(4, None, "unusedActive", -30, 365, 335, licenseType="ENT"),
+        lic(5, None, "unused", None, 365, None, licenseType="ENT"),
+        lic(6, None, "unused", None, 365, None, licenseType="ENT"),
+    ]
+
+
+def subscriptions() -> list:
+    def sub(i, name, status, start, end):
+        return {"subscriptionId": i, "name": name, "status": status, "startDate": day(start), "endDate": day(end),
+                "renewalRequested": False,
+                "counts": {"seats": {"assigned": 2, "available": 3, "limit": 5}, "networks": 1, "organizations": 1}}
+    return [sub("SUB1", "Delta wireless", "active", -265, 100), sub("SUB0", "Delta old", "expired", -900, -265)]
+
+
+def inventory(org: str) -> list:
+    rows = [{**d, "name": d["serial"], "claimedAt": day(-700)} for d in DEVICES.get(org, [])]
+    rows += [{"serial": s, "model": m, "networkId": None, "productType": "", "name": "", "claimedAt": day(c)}
+             for s, m, c in SPARES.get(org, [])]
+    for r in rows:
+        st, sale, sup = EOX.get(r["model"], (None, None, None))
+        r.update({"mac": "00:00", "sku": r["model"] + "-HW", "orderNumber": "4C1", "licenseExpirationDate": None,
+                  "eox": {"status": st, "endOfSaleAt": day(sale) if sale else None,
+                          "endOfSupportAt": day(sup) if sup else None}})
+    return rows
+
+
 def _initial_fw() -> dict:
     return {
         "N1": {
@@ -122,7 +185,7 @@ def _initial_fw() -> dict:
 
 
 FW = _initial_fw()
-STATE = {"hits": 0, "error_nets": set()}
+STATE = {"hits": 0, "error_nets": set(), "error_lics": set(), "methods": set()}
 
 
 def reset_state() -> None:
@@ -130,6 +193,8 @@ def reset_state() -> None:
     FW.update(_initial_fw())
     STATE["hits"] = 0
     STATE["error_nets"].clear()
+    STATE["error_lics"].clear()
+    STATE["methods"].clear()
 
 
 class H(BaseHTTPRequestHandler):
@@ -148,6 +213,7 @@ class H(BaseHTTPRequestHandler):
 
     def route(self, method: str):
         STATE["hits"] += 1
+        STATE["methods"].add(method)
         u = urlparse(self.path)
         p = u.path.replace("/api/v1", "")
         q = parse_qs(u.query)
@@ -173,6 +239,20 @@ class H(BaseHTTPRequestHandler):
             return self.send(429, {"errors": ["Too many requests"]}, {"Retry-After": "0.1"})
         if p == "/organizations":
             return self.send(200, ORGS)
+        if m := re.fullmatch(r"/organizations/(\w+)/inventory/devices", p):
+            return self.send(200, inventory(m[1]))
+        if m := re.fullmatch(r"/organizations/(\w+)/licenses/overview", p):
+            ov = OVERVIEW.get(m[1])
+            if m[1] in STATE["error_lics"] or not ov:
+                return self.send(403, {"errors": ["Simulated access error"]})
+            return self.send(200, {"status": ov["status"], "expirationDate": coterm(ov["days"]),
+                                   "licensedDeviceCounts": ov["licensedDeviceCounts"]})
+        if m := re.fullmatch(r"/organizations/(\w+)/licenses", p):
+            if m[1] != "3":
+                return self.send(400, {"errors": [f"Organization with ID {m[1]} does not support per-device licensing"]})
+            return self.send(200, licenses())
+        if p == "/administered/licensing/subscription/subscriptions":
+            return self.send(200, subscriptions() if q.get("organizationIds[]") == ["4"] else [])
         if m := re.fullmatch(r"/organizations/(\w+)/configTemplates", p):
             return self.send(200, TEMPLATES.get(m[1], []))
         if m := re.fullmatch(r"/organizations/(\w+)/devices", p):
