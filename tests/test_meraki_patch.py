@@ -1,4 +1,4 @@
-"""Automated unit and end-to-end tests for meraki_patch.py and meraki_patch_web.py."""
+"""Automated unit and end-to-end tests for meraki_patch.py and the patch view in meraki_web.py."""
 from __future__ import annotations
 
 import json
@@ -19,7 +19,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import meraki_patch as mp  # noqa: E402
-import meraki_patch_web as mpw  # noqa: E402
+import meraki_web as mpw  # noqa: E402
 import mock_meraki  # noqa: E402
 
 
@@ -67,13 +67,6 @@ class UnitTests(unittest.TestCase):
         self.assertTrue(mp.is_patched((18, 107, 13), avail, item, pol))
         # Fallback without Policy also respects train boundary
         self.assertFalse(mp.is_patched((18, 211, 2), avail, item, None))
-
-    def test_trusted_redirect_guard(self):
-        self.assertTrue(mp._trusted_redirect("https://api.meraki.com/api/v1", "https://n123.meraki.com/api/v1/orgs"))
-        self.assertTrue(mp._trusted_redirect("https://api.meraki.com/api/v1", "https://api.meraki.ca/api/v1/orgs"))
-        self.assertFalse(mp._trusted_redirect("https://api.meraki.com/api/v1", "https://evil.example.com/steal"))
-        self.assertFalse(mp._trusted_redirect("https://api.meraki.com/api/v1", "http://n123.meraki.com/downgrade"))
-        self.assertTrue(mp._trusted_redirect("http://127.0.0.1:18601/api/v1", "http://127.0.0.1:18601/api/v1/x"))
 
     def test_wave_strategies(self):
         n1 = mp.Net("N1", "OrgA HQ", time_zone="UTC", tags=["prod"])

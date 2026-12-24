@@ -1,4 +1,4 @@
-# Meraki Emergency Patch Tool
+# Meraki MSP Toolkit
 
 Emergency firmware vulnerability scanning and controlled patching across all organizations in a Cisco Meraki MSP account.
 Supports **MX/Z** (appliance), **MS** (switch), **Catalyst** (`switchCatalyst`), **MR/CW** (wireless), and **MG** (cellular gateway).
@@ -16,10 +16,12 @@ Supports **MX/Z** (appliance), **MS** (switch), **Catalyst** (`switchCatalyst`),
 | File | Description |
 |---|---|
 | `meraki_patch.py` | CLI: `scan`, `plan`, `approve`, `apply`, `cancel`, `status` |
-| `meraki_patch_web.py` | Local web UI sharing the exact same plan format as the CLI |
+| `meraki_web.py` | Local web UI sharing the exact same plan format as the CLI |
+| `meraki_common.py` | Shared by all tools: API client, API key lookup, organization filters |
+| `meraki_patch_web.py` | Shortcut to `meraki_web.py`, so the old command still works |
 | `advisory.example.json` | Example security advisory policy file |
 | `tests/mock_meraki.py` | Local mock of Meraki Dashboard API v1 for safe testing |
-| `tests/test_meraki_patch.py` | Automated unit & end-to-end test suite (`unittest`) |
+| `tests/test_meraki_*.py` | Automated unit & end-to-end test suite (`unittest`) |
 
 ## API Key Handling
 
@@ -40,7 +42,7 @@ The API key is never hard-coded, never written to disk, and never sent back to t
 The simplest way to start needs no key setup at all:
 
 ```bash
-./meraki_patch_web.py
+./meraki_web.py
 # → Open: http://127.0.0.1:8765/?token=…
 ```
 
@@ -52,8 +54,8 @@ Open the link printed in the terminal, click **Set API Key**, paste your Meraki 
 Optionally load the key at startup instead:
 
 ```bash
-./meraki_patch_web.py --keychain meraki-api                          # macOS Keychain
-./meraki_patch_web.py --key-cmd "op read op://MSP/Meraki/api-key"    # 1Password / Bitwarden / pass
+./meraki_web.py --keychain meraki-api                          # macOS Keychain
+./meraki_web.py --key-cmd "op read op://MSP/Meraki/api-key"    # 1Password / Bitwarden / pass
 ```
 
 1. **Advisory & Scan Scope** — select product families, enter Cisco advisory fixed releases (or single target), or click **Fetch Versions from Meraki** to populate the latest stable release per train. Optionally filter by organization regex or Meraki network tags. Click **Scan Organizations** (read-only).
@@ -149,7 +151,7 @@ python3 tests/mock_meraki.py 18601 &
 export MERAKI_BASE_URL=http://127.0.0.1:18601/api/v1
 export MERAKI_DASHBOARD_API_KEY=testkey_aaaaaaaaaaaaaaaaaaaa
 ./meraki_patch.py scan --policy advisory.example.json
-./meraki_patch_web.py
+./meraki_web.py
 ```
 
 Plan files and audit logs contain customer data and are excluded via `.gitignore`.
