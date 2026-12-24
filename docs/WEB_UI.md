@@ -1,6 +1,6 @@
 # Web UI guide
 
-A step-by-step guide to patching a Meraki fleet with `meraki_patch_web.py`: from starting
+A step-by-step guide to patching a Meraki fleet with `meraki_web.py`: from starting
 the server to scheduling upgrades and following them until every network is `DONE`.
 
 > Screenshots in this guide were taken against the bundled mock API (`tests/mock_meraki.py`),
@@ -27,8 +27,8 @@ the server to scheduling upgrades and following them until every network is `DON
 You do **not** need to configure the API key before starting. The quickest way:
 
 ```bash
-cd meraki-emergency-patch-tool
-./meraki_patch_web.py
+cd meraki-msp-toolkit
+./meraki_web.py
 ```
 
 1. Open the `http://127.0.0.1:8765/?token=…` link printed in the terminal.
@@ -51,8 +51,8 @@ and it is gone.
 
 ```bash
 cd ~/Projects
-git clone https://github.com/ebakke84/meraki-emergency-patch-tool.git
-cd meraki-emergency-patch-tool
+git clone https://github.com/ebakke84/meraki-msp-toolkit.git
+cd meraki-msp-toolkit
 ```
 
 **A Meraki API key**
@@ -71,7 +71,7 @@ cd meraki-emergency-patch-tool
 ## Step 0: Start the server
 
 ```bash
-./meraki_patch_web.py
+./meraki_web.py
 ```
 
 ![Terminal after starting the web server](images/00-terminal-start.png)

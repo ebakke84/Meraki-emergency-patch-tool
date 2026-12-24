@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-meraki_patch_web.py - Local web UI for meraki_patch.py (same folder).
+meraki_web.py - Local web UI for the Meraki MSP Toolkit (needs the other meraki_*.py files in the same folder).
 
 The API key is never hard-coded, never written to disk, and never sent back to
 the browser. It can be supplied via:
@@ -14,8 +14,8 @@ The server binds to 127.0.0.1 by default and prints a one-time URL with a random
 token. Plan files share the exact same format as the CLI so you can switch
 between terminal and browser at any time.
 
-    ./meraki_patch_web.py                       # http://127.0.0.1:8765/?token=...
-    ./meraki_patch_web.py --keychain meraki-api --plans-dir ~/meraki-plans
+    ./meraki_web.py                       # http://127.0.0.1:8765/?token=...
+    ./meraki_web.py --keychain meraki-api --plans-dir ~/meraki-plans
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import meraki_common as mc  # noqa: E402
 import meraki_patch as mp  # noqa: E402
 
 PLAN_RE = re.compile(r"[A-Za-z0-9][\w.-]*\.json")
@@ -50,7 +51,7 @@ class S:  # server state (process memory only)
     key_source: str = ""
     token: str = secrets.token_urlsafe(24)
     plans_dir: str = "plans"
-    base_url: str = mp.DEFAULT_BASE_URL
+    base_url: str = mc.DEFAULT_BASE_URL
     workers: int = 6
     rate_limit: float = 8.0
     allowed_hosts: set = set()
@@ -122,10 +123,10 @@ def start_job(kind: str, fn, *args) -> str:
     return jid
 
 
-def api() -> mp.Meraki:
+def api() -> mc.Meraki:
     if not S.key:
         raise HttpError(400, "No API key configured. Click 'API Key' in the header to connect.")
-    return mp.Meraki(S.key, S.base_url, rate_limit=S.rate_limit)
+    return mc.Meraki(S.key, S.base_url, rate_limit=S.rate_limit)
 
 
 def plan_path(name: str, must_exist: bool = True) -> str:
@@ -200,7 +201,7 @@ def job_scan(log, set_progress, cancel_event: threading.Event, body: dict) -> di
     pol = policy_from_body(body)
     scope = _scope(body)
     a = api()
-    orgs_raw = mp.select_orgs(a, scope)
+    orgs_raw = mc.select_orgs(a, scope)
     set_progress(0, len(orgs_raw))
     log(f"Scanning {len(orgs_raw)} organization(s) · {pol.describe()}")
 
@@ -213,7 +214,7 @@ def job_scan(log, set_progress, cancel_event: threading.Event, body: dict) -> di
                 continue
             try:
                 org = f.result()
-            except mp.ApiError as e:
+            except mc.ApiError as e:
                 org = mp.Org(o["id"], o["name"], error=str(e))
             orgs.append(org)
             set_progress(i, len(orgs_raw))
@@ -257,7 +258,7 @@ def job_versions(log, set_progress, cancel_event: threading.Event, body: dict) -
     globs = {k: split(specs[k].get("models")) or list(mp.PRODUCTS[k].models) for k in keys}
     types = sorted({mp.PRODUCTS[k].device_type for k in keys})
     a, scope = api(), _scope(body)
-    orgs = mp.select_orgs(a, scope)
+    orgs = mc.select_orgs(a, scope)
     set_progress(0, len(orgs))
     log(f"Fetching live firmware inventory from {len(orgs)} organization(s)…")
     agg: dict = {k: {} for k in keys}  # product -> train -> entry
@@ -319,7 +320,7 @@ def job_versions(log, set_progress, cancel_event: threading.Event, body: dict) -
             set_progress(i, len(orgs))
             try:
                 log(f"[{i}/{len(orgs)}] {futs[f]['name']}: {f.result()} network(s)")
-            except mp.ApiError as e:
+            except mc.ApiError as e:
                 log(f"[{i}/{len(orgs)}] {futs[f]['name']}: ERROR {e}")
 
     if cancel_event.is_set():
@@ -446,7 +447,7 @@ def job_apply(log, set_progress, cancel_event: threading.Event, name: str, body:
             log(f"Scheduled {count - failed}, failed {failed} · audit: {os.path.basename(audit)}")
             webhook = (body.get("webhook") or "").strip()
             if webhook:
-                mp.send_webhook(
+                mc.send_webhook(
                     webhook,
                     f"Meraki Patch Scheduled ({pol.advisory or name})",
                     f"Scheduled: {count - failed}, Failed: {failed} across {len(todo)} network(s) in {len(approved)} org(s).",
@@ -626,10 +627,10 @@ def set_key(key: str) -> dict:
         raise HttpError(400, "That does not look like a valid Meraki API key")
     print(f"  Verifying API key …{key[-4:]} against {S.base_url}", file=sys.stderr, flush=True)
     try:
-        orgs = mp.Meraki(key, S.base_url, timeout=15, retries=1, rate_limit=S.rate_limit).get(
+        orgs = mc.Meraki(key, S.base_url, timeout=15, retries=1, rate_limit=S.rate_limit).get(
             "/organizations", {"perPage": 9000}
         )
-    except mp.ApiError as e:
+    except mc.ApiError as e:
         msg = (
             f"API key rejected: {e}"
             if e.status in (401, 403)
@@ -2739,7 +2740,7 @@ def main() -> int:
         help="extra Host header value to accept, e.g. patch.example.com",
     )
     ap.add_argument("--plans-dir", default=os.environ.get("MERAKI_PLANS_DIR", "plans"))
-    ap.add_argument("--base-url", default=os.environ.get("MERAKI_BASE_URL", mp.DEFAULT_BASE_URL))
+    ap.add_argument("--base-url", default=os.environ.get("MERAKI_BASE_URL", mc.DEFAULT_BASE_URL))
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--rate-limit", type=float, default=8.0, help="max API calls/sec per org (default 8, 0 disables)")
     src = ap.add_mutually_exclusive_group()
@@ -2753,7 +2754,7 @@ def main() -> int:
     if args.ask_key:
         S.key, S.key_source = getpass.getpass("Meraki API key: ").strip() or None, "terminal"
     else:
-        S.key, S.key_source = mp.resolve_api_key(key_cmd=args.key_cmd, keychain=args.keychain)
+        S.key, S.key_source = mc.resolve_api_key(key_cmd=args.key_cmd, keychain=args.keychain)
 
     S.allowed_hosts = {f"{h}:{args.port}" for h in ("127.0.0.1", "localhost")} | {
         h.lower() for h in args.public_host
